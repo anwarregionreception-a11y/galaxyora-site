@@ -44,6 +44,22 @@
 #gx-bar{position:fixed;left:8px;right:8px;bottom:8px;max-width:524px;margin:auto;height:64px;display:flex;align-items:center;border:1px solid #813FFF;border-radius:30px;background:#101936;padding:0 6px}
 #gx-bar button{flex:1;font-size:11px;border-radius:24px;padding:6px 0;color:#A8AEC5}
 #gx-bar button span{display:block;font-size:22px}
+#gx-soon{padding:24px 0}
+#gx .item{display:flex;align-items:center;gap:10px;background:#18234A;border-radius:20px;padding:12px 16px;margin-top:8px;text-align:left}
+#gx .item b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#gx .pill{background:#813FFF;border-radius:30px;padding:7px 14px;font-size:13px}
+#gx .find{display:flex;gap:8px;margin-top:14px}
+#gx .find input{padding:12px 18px}
+#gx-dm{position:fixed;inset:0;z-index:4;background:#070B20;display:flex;flex-direction:column;max-width:700px;margin:auto}
+#gx-dm header,#gx-dm footer{display:flex;gap:8px;align-items:center;padding:10px;background:#101936}
+#gx-dm header b{flex:1;text-align:left}
+#gx-msgs{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+#gx .bub{max-width:80%;align-self:flex-start;background:#18234A;border-radius:16px;padding:8px 12px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+#gx .bub.me{align-self:flex-end;background:#4A2B9E}
+#gx .bub small{display:block;color:#A8AEC5;font-size:10px;text-align:right}
+#gx-text{padding:12px 18px!important}
+#gx-note{color:#FFC857;font-size:13px;padding:2px 10px}
+
 /* Laptop / desktop */
 @media (min-width:900px) and (orientation:landscape){
 #gx-pic{width:56.28vh}
@@ -84,9 +100,22 @@
 
   <div id="gx-home" class="col hide">
     <div class="prof"><b id="gx-name"></b><br>Welcome back • Chat<br><span id="gx-coins"></span></div>
-    <p id="gx-soon" style="padding:40px 0">Chat, Group, Menu, Rating aur Ads abhi ban rahe hain.</p>
-    <button type="button" class="ghost" id="gx-out" style="padding:0 30px">Logout</button>
+    <div id="gx-chat">
+      <div class="find"><input id="gx-q" placeholder="Search User ID or name"><button type="button" class="pill" id="gx-find">Search</button></div>
+      <div id="gx-found"></div>
+      <div id="gx-reqs"></div>
+      <div id="gx-friends"></div>
+    </div>
+    <p id="gx-soon" class="hide"></p>
+    <button type="button" class="ghost" id="gx-out" style="padding:0 30px;margin-top:24px">Logout</button>
     <div id="gx-bar"><button type="button"><span>💬</span>Chat</button><button type="button"><span>👥</span>Group</button><button type="button"><span>👑</span>Menu</button><button type="button"><span>🏆</span>Rating</button><button type="button"><span>🎬</span>Ads</button></div>
+  </div>
+
+  <div id="gx-dm" class="hide">
+    <header><button type="button" id="gx-back">⬅</button><b id="gx-peer"></b><button type="button" class="pill" id="gx-unfriend">Remove</button></header>
+    <div id="gx-msgs"></div>
+    <div id="gx-note"></div>
+    <footer><input id="gx-text" placeholder="Message" maxlength="2000"><button type="button" class="pill" id="gx-send">Send</button></footer>
   </div>
 
   <div id="gx-reg" class="dlg hide"><div class="card">
@@ -116,7 +145,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, sendPasswordResetEmail, GoogleAuthProvider, signInWithPopup, signOut }
   from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, writeBatch, serverTimestamp, increment }
+import { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, increment, collection, query, where, limit, onSnapshot }
   from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
 
 // Aapki app ke google-services.json se li gayi values
@@ -297,11 +326,160 @@ async function finishNew(user, userId, loginEmail, referral) {
   } catch (e) {}
 }
 
+// ---------- Friends and private chat (same records as the app) ----------
+let me = null, myName = "", friends = [], peer = null, stops = [], words = [], unread = {}, sent = [], warned = false, blockedUntil = 0;
+const store = () => "gx_msgs_" + me;
+const load = () => { try { return JSON.parse(localStorage.getItem(store())) || {}; } catch (e) { return {}; } };
+function keep(peerId, m) {
+  const all = load(), list = all[peerId] || [];
+  if (!list.some((x) => x.id === m.id)) list.push(m);
+  all[peerId] = list.sort((x, y) => x.at - y.at).slice(-500);
+  localStorage.setItem(store(), JSON.stringify(all));
+}
+const el = (tag, cls, text) => { const x = document.createElement(tag); x.className = cls; if (text) x.textContent = text; return x; };
+function row(name, buttons, onOpen) {
+  const r = el("div", "item");
+  r.append(el("b", "", name));
+  for (const [label, fn] of buttons) {
+    const b = el("button", "pill", label); b.type = "button";
+    b.onclick = async (ev) => { ev.stopPropagation(); try { await fn(b); } catch (e) { alertLine(nice(e)); } };
+    r.append(b);
+  }
+  if (onOpen) r.onclick = onOpen;
+  return r;
+}
+const alertLine = (t) => { $("gx-found").textContent = t; };
+const otherOf = (f) => f.members.find((x) => x !== me);
+
+function drawFriends() {
+  const reqs = $("gx-reqs"), list = $("gx-friends");
+  reqs.innerHTML = ""; list.innerHTML = "";
+  for (const f of friends) {
+    const id = otherOf(f), name = (f.names || {})[id] || "Friend";
+    const remove = () => deleteDoc(doc(db, "friendships", f.id));
+    if (f.status === "ACCEPTED") {
+      const n = unread[id] ? "  🔴 " + unread[id] : "";
+      list.append(row("💬 " + name + n, [], () => openChat(id, name, f.id)));
+    } else if (f.requestedBy === me) reqs.append(row(name + " (request sent)", [["Cancel", remove]]));
+    else reqs.append(row(name + " wants to be friends", [["Accept", () => updateDoc(doc(db, "friendships", f.id), { status: "ACCEPTED" })], ["No", remove]]));
+  }
+  if (!list.children.length) list.append(el("p", "", "No friends yet. Search above to send a request."));
+  if (peer && !friends.some((f) => f.id === peer.pair && f.status === "ACCEPTED")) closeChat();
+}
+
+function startChat(uid, name) {
+  if (me === uid) return;
+  stopChat();
+  me = uid; myName = name;
+  const fail = (e) => alertLine(nice(e));
+  stops.push(onSnapshot(query(collection(db, "friendships"), where("members", "array-contains", uid)), (s) => {
+    friends = s.docs.map((d) => ({ id: d.id, ...d.data() })); drawFriends();
+  }, fail));
+  stops.push(onSnapshot(collection(db, "inbox", uid, "messages"), (s) => {
+    for (const d of s.docs) {
+      const m = d.data();
+      // Delete from the server only after it is saved in this browser
+      try { keep(m.senderId, { id: d.id, mine: false, text: m.text, at: m.sentAt }); } catch (e) { fail(e); continue; }
+      if (peer && peer.id === m.senderId) drawMessages(); else unread[m.senderId] = (unread[m.senderId] || 0) + 1;
+      deleteDoc(d.ref).catch(fail);
+    }
+    drawFriends();
+  }, fail));
+  getDoc(doc(db, "appConfig", "words")).then((s) => { words = (s.exists() && s.data().list) || []; }).catch(() => {});
+}
+function stopChat() {
+  stops.forEach((f) => f()); stops = []; me = null; friends = []; unread = {};
+  closeChat(); $("gx-found").innerHTML = ""; $("gx-reqs").innerHTML = ""; $("gx-friends").innerHTML = "";
+}
+
+function drawMessages() {
+  const box = $("gx-msgs");
+  box.innerHTML = "";
+  for (const m of load()[peer.id] || []) {
+    const b = el("div", "bub" + (m.mine ? " me" : ""), m.text);
+    b.append(el("small", "", new Date(m.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })));
+    box.append(b);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+function openChat(id, name, pair) {
+  peer = { id, pair }; delete unread[id];
+  $("gx-peer").textContent = name; $("gx-note").textContent = "";
+  show("gx-dm", true); drawMessages(); drawFriends();
+}
+function closeChat() { peer = null; show("gx-dm", false); }
+
+const linkPattern = /(https?:\/\/|ftp:\/\/|www\.)|\b(t|wa)\.me\/|\b[a-z0-9-]+\.[a-z]{2,}\/|\b[a-z0-9-]+\.(com|net|org|pk|io|app|ly|gg|info|xyz|link|online|store|site|shop|biz|tk|live|club|top|dev)\b/i;
+function floodProblem() {
+  const now = Date.now();
+  if (now < blockedUntil) return "Too many messages. Wait " + Math.ceil((blockedUntil - now) / 1000) + " seconds.";
+  sent = sent.filter((t) => now - t < 2000);
+  if (sent.length >= 3) {
+    sent = [];
+    if (!warned) { warned = true; return "Slow down, this is a warning."; }
+    warned = false; blockedUntil = now + 90000; return "Blocked for 90 seconds.";
+  }
+  sent.push(now); return "";
+}
+function send() {
+  let text = $("gx-text").value.trim().slice(0, 2000);
+  if (!text || !peer) return;
+  const problem = linkPattern.test(text) ? "Links are not allowed." : floodProblem();
+  $("gx-note").textContent = problem;
+  if (problem) return;
+  for (const w of words) if (w.length >= 2) text = text.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), (x) => "*".repeat(x.length));
+  const to = peer.id, ref = doc(collection(db, "inbox", to, "messages")), at = Date.now();
+  keep(to, { id: ref.id, mine: true, text, at });
+  $("gx-text").value = ""; drawMessages();
+  setDoc(ref, { senderId: me, pairId: peer.pair, text, sentAt: at })
+    .catch((e) => { $("gx-note").textContent = "Not sent: " + nice(e); });
+}
+$("gx-send").onclick = send;
+$("gx-text").onkeydown = (e) => { if (e.key === "Enter") send(); };
+$("gx-back").onclick = () => { closeChat(); };
+$("gx-unfriend").onclick = async (e) => {
+  const b = e.target;
+  if (b.textContent !== "Sure?") { b.textContent = "Sure?"; setTimeout(() => { b.textContent = "Remove"; }, 3000); return; }
+  try { await deleteDoc(doc(db, "friendships", peer.pair)); } catch (x) { $("gx-note").textContent = nice(x); }
+};
+
+async function search() {
+  const q = $("gx-q").value.trim().toLowerCase(), box = $("gx-found");
+  if (q.length < 2) { alertLine("Type at least 2 characters"); return; }
+  alertLine("Searching...");
+  try {
+    const found = new Map();
+    if (!q.includes("/")) {
+      const byId = await getDoc(doc(db, "userids", q));
+      if (byId.exists()) {
+        const u = await getDoc(doc(db, "users", byId.data().uid));
+        if (u.exists()) found.set(u.id, u.data());
+      }
+    }
+    (await getDocs(query(collection(db, "users"), where("keywords", "array-contains", q.slice(0, 20)), limit(20))))
+      .forEach((d) => found.set(d.id, d.data()));
+    found.delete(me);
+    box.innerHTML = found.size ? "" : "No one found";
+    for (const [id, u] of found) {
+      const known = friends.some((f) => otherOf(f) === id);
+      box.append(row(u.name + (u.userId ? " @" + u.userId : ""), known ? [] : [["Add friend", async (b) => {
+        const members = [me, id].sort();
+        await setDoc(doc(db, "friendships", members.join("_")), {
+          members, requestedBy: me, status: "PENDING", names: { [me]: myName, [id]: u.name }, createdAt: Date.now()
+        });
+        b.remove();
+      }]]));
+    }
+  } catch (e) { alertLine(nice(e)); }
+}
+$("gx-find").onclick = search;
+$("gx-q").onkeydown = (e) => { if (e.key === "Enter") search(); };
+
 // ---------- Screens ----------
 async function route(user) {
   if (busy) return;
   show("gx-home", false);
-  if (!user) { show("gx-login", true); ready = true; return; }
+  if (!user) { stopChat(); show("gx-login", true); ready = true; return; }
   try {
     if ((await getDoc(doc(db, "blocks", user.uid))).exists()) {
       $("gx-msg").textContent = "This ID is blocked. Open the app.";
@@ -315,6 +493,7 @@ async function route(user) {
     $("gx-name").textContent = p.name;
     $("gx-coins").textContent = "🪙 " + w.coins + "   ⭐ " + w.authority;
     show("gx-login", false); show("gx-home", true);
+    startChat(user.uid, p.name);
   } catch (e) {
     $("gx-msg").textContent = nice(e);
     show("gx-login", true);
@@ -331,7 +510,10 @@ $("gx-eye").onclick = () => { $("gx-pass").type = $("gx-pass").type === "passwor
 $("gx-out").onclick = () => signOut(auth);
 $("gx-bar").onclick = (e) => {
   const b = e.target.closest("button");
-  if (b) $("gx-soon").textContent = b.lastChild.textContent + " abhi ban raha hai.";
+  if (!b) return;
+  const label = b.lastChild.textContent, chat = label === "Chat";
+  show("gx-chat", chat); show("gx-soon", !chat);
+  $("gx-soon").textContent = label + " abhi ban raha hai.";
 };
 $("gx-go").onclick = async () => {
   const typed = $("gx-id").value.trim(), pass = $("gx-pass").value;
@@ -352,11 +534,10 @@ $("gx-go").onclick = async () => {
   $("gx-go").disabled = false;
 };
 $("gx-forgot").onclick = async () => {
-  const email = prompt("Enter your account email", $("gx-id").value);
-  if (!email) return;
-  if (!email.includes("@")) { $("gx-msg").textContent = "Accounts without an email cannot reset the password."; return; }
+  const email = $("gx-id").value.trim();
+  if (!email.includes("@")) { $("gx-msg").textContent = "Type your account email in the first box, then tap Forgot Password. Accounts without an email cannot reset."; return; }
   try {
-    await sendPasswordResetEmail(auth, email.trim());
+    await sendPasswordResetEmail(auth, email);
     $("gx-msg").textContent = "If this email has an account, a reset link has been sent. Check spam too.";
   } catch (e) { $("gx-msg").textContent = nice(e); }
 };
